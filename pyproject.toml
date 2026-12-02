@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "quantum-metal-palace"
+version = "0.1.0"
+description = "License-free AWS Palace (MPI/CPU/GPU) 3D EM solver plugin for Quantum Metal and pyEPR"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "Apache-2.0" }
+authors = [
+    { name = "Quantum Metal Contributors" },
+]
+keywords = [
+    "quantum-computing",
+    "superconducting-qubits",
+    "finite-element-method",
+    "palace",
+    "qiskit-metal",
+    "pyEPR",
+]
+dependencies = [
+    "numpy>=1.24",
+    "pandas>=2.0",
+]
+
+[project.optional-dependencies]
+epr = ["pyEPR-quantum>=1.0.2"]
+mesh = ["gmsh>=4.12"]
+dev = ["pytest>=8.0", "ruff>=0.4"]
+
+[project.entry-points."qiskit_metal.renderers"]
+palace = "quantum_metal_palace.renderer:QPalaceRenderer"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
