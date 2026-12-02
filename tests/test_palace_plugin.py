@@ -336,11 +336,11 @@ class TestPalaceReadersAndRenderer(unittest.TestCase):
             self.assertAlmostEqual(float(ind.matrix.loc["loop_1", "loop_1"]), 4.5)
             self.assertAlmostEqual(float(ind.matrix.loc["loop_1", "loop_2"]), 0.3)
 
-            # Driven -> Network -> to_dataframes
+            # Driven -> Network -> to_dataframes (uses Palace v0.20.0 '(deg.)' header)
             drv_dir = root / "drv"
             drv_dir.mkdir()
             (drv_dir / "port-S.csv").write_text(
-                "f (GHz), |S[1][1]| (dB), arg(S[1][1]) (deg)\n"
+                "f (GHz), |S[1][1]| (dB), arg(S[1][1]) (deg.)\n"
                 "4.5, -1.0, -45.0\n"
                 "5.0, -0.5, 179.0\n"
                 "5.5, -1.0, 45.0\n",
@@ -348,6 +348,11 @@ class TestPalaceReadersAndRenderer(unittest.TestCase):
             )
             net = read_palace_driven(drv_dir, port_names=["P1"])
             self.assertEqual(net.ports, ["P1"])
+            self.assertAlmostEqual(
+                float(__import__("numpy").angle(net.S[0, 0, 0], deg=True)),
+                -45.0,
+                places=6,
+            )
             df_z, df_y, df_s = net.to_dataframes()
             self.assertEqual(len(df_z), 3)
             self.assertEqual(len(df_y), 3)

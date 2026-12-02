@@ -33,7 +33,7 @@ __all__ = [
 
 _MATRIX_COL_RE = re.compile(r"^[CMcm]_?m?\[(\d+)\]\[(\d+)\]")
 _S_MAG_RE = re.compile(r"^\|S\[(\d+)\]\[(\d+)\]\|\s*\(dB\)$")
-_S_ANG_RE = re.compile(r"^arg\(S\[(\d+)\]\[(\d+)\]\)\s*\(deg\)$")
+_S_ANG_RE = re.compile(r"^arg\(S\[(\d+)\]\[(\d+)\]\)\s*\(deg\.?\)$")
 
 
 def _read_csv(path: Path) -> pd.DataFrame:
