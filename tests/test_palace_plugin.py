@@ -228,6 +228,36 @@ class TestPalaceConfigBuilder(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_palace_config(problem, EigenmodeStudy(), order=0)
 
+    def test_parses_unit_suffixed_hfss_inductance_strings_without_pyaedt(self):
+        """Regression: open-source installs without pyaedt store '10nH' strings in qgeometry."""
+        from qiskit_metal import designs
+        from qiskit_metal.analyses.simulation.problem import (
+            EigenmodeStudy,
+            SimulationProblem,
+        )
+        from qiskit_metal.qlibrary.qubits.transmon_pocket import TransmonPocket
+
+        design = designs.DesignPlanar({}, overwrite_enabled=True)
+        TransmonPocket(design, "Q1")
+        jtable = design.qgeometry.tables["junction"]
+        drop_cols = [
+            c
+            for c in ("aedt_hfss_inductance", "aedt_hfss_capacitance")
+            if c in jtable.columns
+        ]
+        if drop_cols:
+            jtable = jtable.drop(columns=drop_cols)
+        jtable = jtable.copy()
+        jtable["hfss_inductance"] = "12.5nH"
+        jtable["hfss_capacitance"] = "1.5fF"
+        design.qgeometry.tables["junction"] = jtable
+
+        problem = SimulationProblem.from_run_args(design)
+        cfg = build_palace_config(problem, EigenmodeStudy(n_modes=1))
+        lp = cfg["Boundaries"]["LumpedPort"][0]
+        self.assertAlmostEqual(lp["L"], 12.5e-9, places=15)
+        self.assertAlmostEqual(lp["C"], 1.5e-15, places=21)
+
 
 class TestPalaceReadersAndRenderer(unittest.TestCase):
     def test_eigenmode_electrostatic_magnetostatic_driven_readers(self):

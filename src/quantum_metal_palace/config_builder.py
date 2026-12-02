@@ -122,6 +122,31 @@ def _extract_attr_tags(groups: Any) -> dict[str, dict[str, int]]:
     return out
 
 
+def _parse_circuit_scalar(
+    raw: Any, unit: str, design: Any, study_vars: Mapping[str, Any]
+) -> float | None:
+    """Parse float or unit-suffixed string (e.g. ``'10nH'``, ``'2fF'``) into SI."""
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float, np.floating, np.integer)):
+        val = float(raw)
+        return val if np.isfinite(val) else None
+    text = str(raw).strip()
+    if not text:
+        return None
+    try:
+        val = float(text)
+        return val if np.isfinite(val) else None
+    except ValueError:
+        pass
+    if design is not None:
+        from qiskit_metal.analyses.simulation.problem import circuit_value
+
+        val = float(circuit_value(text, unit, design, study_vars))
+        return val if np.isfinite(val) else None
+    return None
+
+
 def _material_fields(
     mat: Any,
 ) -> tuple[
@@ -329,24 +354,24 @@ def build_palace_config(
                 lj_val = lj_var_override
                 if lj_val is None:
                     for col in ("aedt_hfss_inductance", "hfss_inductance"):
-                        if (
-                            col in row
-                            and row[col] is not None
-                            and not np.isnan(float(row[col]))
-                        ):
-                            lj_val = float(row[col])
-                            break
+                        if col in row:
+                            parsed = _parse_circuit_scalar(
+                                row[col], "H", design, study_vars
+                            )
+                            if parsed is not None and parsed > 0.0:
+                                lj_val = parsed
+                                break
                 if lj_val is None or lj_val <= 0.0:
                     lj_val = 10e-9
                 cj_val = 0.0
                 for col in ("aedt_hfss_capacitance", "hfss_capacitance"):
-                    if (
-                        col in row
-                        and row[col] is not None
-                        and not np.isnan(float(row[col]))
-                    ):
-                        cj_val = float(row[col])
-                        break
+                    if col in row:
+                        parsed_c = _parse_circuit_scalar(
+                            row[col], "F", design, study_vars
+                        )
+                        if parsed_c is not None and parsed_c >= 0.0:
+                            cj_val = parsed_c
+                            break
                 lp_entry = {
                     "Index": next_idx,
                     "Name": us_name,
