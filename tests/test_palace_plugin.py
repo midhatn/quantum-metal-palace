@@ -166,6 +166,8 @@ class TestPalaceConfigBuilder(unittest.TestCase):
             cfg_eig["Domains"]["Materials"][1]["LossTan"], [1e-7, 1e-7, 2e-7]
         )
         self.assertEqual(len(cfg_eig["Boundaries"]["LumpedPort"]), 2)
+        for lp in cfg_eig["Boundaries"]["LumpedPort"]:
+            self.assertNotIn("Name", lp)
         self.assertIn("Impedance", cfg_eig["Boundaries"])
         self.assertIn("Postprocessing", cfg_eig["Boundaries"])
 
@@ -191,6 +193,7 @@ class TestPalaceConfigBuilder(unittest.TestCase):
         self.assertEqual(cfg_es["Boundaries"]["Ground"]["Attributes"], [12, 30])
         self.assertNotIn("LumpedPort", cfg_es["Boundaries"])
         self.assertNotIn("PEC", cfg_es["Boundaries"])
+        self.assertNotIn("Absorbing", cfg_es["Boundaries"])
 
         cfg_ms = build_palace_config(
             problem,

@@ -267,7 +267,7 @@ def build_palace_config(
         for name, tag in groups["boundaries"].items()
         if "absorb" in name.lower() or "farfield" in name.lower()
     ]
-    if abs_tags:
+    if abs_tags and study_type in {"Eigenmode", "Driven"}:
         boundaries_cfg["Absorbing"] = {"Attributes": sorted(set(abs_tags)), "Order": 2}
 
     design = getattr(problem, "design", None)
@@ -316,7 +316,6 @@ def build_palace_config(
                 cj_val = circuit_value(cj_val, "F", design, study_vars)
             lp_entry: dict[str, Any] = {
                 "Index": next_idx,
-                "Name": us_name,
                 "Attributes": attrs,
                 "Direction": "+Z",
                 "L": float(lj_val),
@@ -374,7 +373,6 @@ def build_palace_config(
                             break
                 lp_entry = {
                     "Index": next_idx,
-                    "Name": us_name,
                     "Attributes": attrs,
                     "Direction": "+Z",
                     "L": float(lj_val),

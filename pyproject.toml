@@ -30,6 +30,11 @@ epr = ["pyEPR-quantum>=1.0.2"]
 mesh = ["gmsh>=4.12"]
 dev = ["pytest>=8.0", "ruff>=0.4"]
 
+[project.urls]
+Homepage = "https://github.com/midhatn/quantum-metal-palace"
+Repository = "https://github.com/midhatn/quantum-metal-palace"
+Issues = "https://github.com/midhatn/quantum-metal-palace/issues"
+
 [project.entry-points."qiskit_metal.renderers"]
 palace = "quantum_metal_palace.renderer:QPalaceRenderer"
 
