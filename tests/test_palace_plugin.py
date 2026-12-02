@@ -103,6 +103,7 @@ def _write_palace_eigenmode_fixture(out_dir: Path, *, lj_h: float = 10e-9) -> di
 class TestPalaceConfigBuilder(unittest.TestCase):
     def test_all_four_studies_and_advanced_options(self):
         from qiskit_metal import designs
+        from qiskit_metal.analyses.simulation.materials import Material
         from qiskit_metal.analyses.simulation.problem import (
             DrivenStudy,
             EigenmodeStudy,
@@ -120,13 +121,18 @@ class TestPalaceConfigBuilder(unittest.TestCase):
             _StubGroup("sapphire", 3, 2, "dielectric"),
             _StubGroup("Q1_pad_top", 2, 10, "metal"),
             _StubGroup("Q1_pad_bot", 2, 11, "metal"),
+            _StubGroup("ground_plane", 2, 12, "metal"),
             _StubGroup("Q1.rect_jj", 2, 20, "junction"),
             _StubGroup("Q1.a", 2, 21, "port"),
             _StubGroup("pec_box", 2, 30, "pec"),
         ]
         mats = {
-            "vacuum": {"eps_r": 1.0, "loss_tangent": 0.0},
-            "sapphire": {"eps_r": [9.4, 9.4, 11.6], "loss_tangent": 2e-7},
+            "vacuum": Material(name="vacuum", eps_r=1.0),
+            "sapphire": Material(
+                name="sapphire",
+                eps_r=(9.4, 9.4, 11.6),
+                tan_delta=(1e-7, 1e-7, 2e-7),
+            ),
         }
 
         cfg_eig = build_palace_config(
@@ -156,9 +162,23 @@ class TestPalaceConfigBuilder(unittest.TestCase):
         self.assertEqual(
             cfg_eig["Domains"]["Materials"][1]["Permittivity"], [9.4, 9.4, 11.6]
         )
+        self.assertEqual(
+            cfg_eig["Domains"]["Materials"][1]["LossTan"], [1e-7, 1e-7, 2e-7]
+        )
         self.assertEqual(len(cfg_eig["Boundaries"]["LumpedPort"]), 2)
         self.assertIn("Impedance", cfg_eig["Boundaries"])
         self.assertIn("Postprocessing", cfg_eig["Boundaries"])
+
+        # Scalar Material.tan_delta serialization
+        cfg_scalar = build_palace_config(
+            problem,
+            EigenmodeStudy(),
+            physical_groups=groups,
+            materials={
+                "silicon": Material(name="silicon", eps_r=11.45, tan_delta=2e-6)
+            },
+        )
+        self.assertAlmostEqual(cfg_scalar["Domains"]["Materials"][0]["LossTan"], 2e-6)
 
         cfg_es = build_palace_config(
             problem,
@@ -168,6 +188,9 @@ class TestPalaceConfigBuilder(unittest.TestCase):
         )
         self.assertEqual(cfg_es["Problem"]["Type"], "Electrostatic")
         self.assertEqual(len(cfg_es["Boundaries"]["Terminal"]), 2)
+        self.assertEqual(cfg_es["Boundaries"]["Ground"]["Attributes"], [12, 30])
+        self.assertNotIn("LumpedPort", cfg_es["Boundaries"])
+        self.assertNotIn("PEC", cfg_es["Boundaries"])
 
         cfg_ms = build_palace_config(
             problem,
@@ -177,7 +200,16 @@ class TestPalaceConfigBuilder(unittest.TestCase):
         )
         self.assertEqual(cfg_ms["Problem"]["Type"], "Magnetostatic")
         self.assertEqual(cfg_ms["Solver"]["Magnetostatic"]["Save"], 0)
-        self.assertEqual(len(cfg_ms["Boundaries"]["Terminal"]), 2)
+        self.assertNotIn("Terminal", cfg_ms["Boundaries"])
+        self.assertNotIn("LumpedPort", cfg_ms["Boundaries"])
+        self.assertEqual(
+            cfg_ms["Boundaries"]["SurfaceCurrent"],
+            [
+                {"Index": 1, "Attributes": [10], "Direction": "+X"},
+                {"Index": 2, "Attributes": [11], "Direction": "+X"},
+            ],
+        )
+        self.assertEqual(cfg_ms["Boundaries"]["PEC"]["Attributes"], [12, 30])
 
         cfg_drv = build_palace_config(
             problem,
@@ -211,22 +243,50 @@ class TestPalaceReadersAndRenderer(unittest.TestCase):
             self.assertIsNotNone(eres.convergence)
             self.assertEqual(len(eres.convergence.table), 2)
 
-            # Electrostatic mutual matrix conversion + synthesized ground row
-            es_dir = root / "es"
-            es_dir.mkdir()
-            (es_dir / "terminal-C.csv").write_text(
+            # Electrostatic: (a) directory with BOTH terminal-C.csv (Maxwell) and
+            # terminal-Cm.csv (mutual) prefers terminal-C.csv cleanly.
+            es_both_dir = root / "es_both"
+            es_both_dir.mkdir()
+            (es_both_dir / "terminal-C.csv").write_text(
                 "i, C[i][1] (F), C[i][2] (F)\n"
+                "1, 92.0e-15, -12.0e-15\n"
+                "2, -12.0e-15, 87.0e-15\n",
+                encoding="utf-8",
+            )
+            (es_both_dir / "terminal-Cm.csv").write_text(
+                "i, C_m[i][1] (F), C_m[i][2] (F)\n"
                 "1, 80.0e-15, 12.0e-15\n"
                 "2, 12.0e-15, 75.0e-15\n",
                 encoding="utf-8",
             )
-            cap = read_palace_electrostatic(es_dir, conductor_names=["pad_a", "pad_b"])
+            cap = read_palace_electrostatic(
+                es_both_dir, conductor_names=["pad_a", "pad_b"]
+            )
             self.assertEqual(cap.ground_row, "synthesized")
             self.assertEqual(list(cap.matrix.index), ["ground", "pad_a", "pad_b"])
             self.assertAlmostEqual(float(cap.matrix.loc["pad_a", "pad_b"]), -12.0)
             self.assertAlmostEqual(float(cap.matrix.loc["pad_a", "pad_a"]), 92.0)
             self.assertAlmostEqual(
                 float(cap.matrix.values.sum(axis=1).max()), 0.0, places=9
+            )
+
+            # (b) Directory with ONLY terminal-Cm.csv converts mutual -> Maxwell cleanly.
+            es_cm_dir = root / "es_cm_only"
+            es_cm_dir.mkdir()
+            (es_cm_dir / "terminal-Cm.csv").write_text(
+                "i, C_m[i][1] (F), C_m[i][2] (F)\n"
+                "1, 80.0e-15, 12.0e-15\n"
+                "2, 12.0e-15, 75.0e-15\n",
+                encoding="utf-8",
+            )
+            cap_cm = read_palace_electrostatic(
+                es_cm_dir, conductor_names=["pad_a", "pad_b"]
+            )
+            self.assertAlmostEqual(float(cap_cm.matrix.loc["pad_a", "pad_b"]), -12.0)
+            self.assertAlmostEqual(float(cap_cm.matrix.loc["pad_a", "pad_a"]), 92.0)
+            self.assertAlmostEqual(float(cap_cm.matrix.loc["pad_b", "pad_b"]), 87.0)
+            self.assertAlmostEqual(
+                float(cap_cm.matrix.values.sum(axis=1).max()), 0.0, places=9
             )
 
             # Magnetostatic (#986)

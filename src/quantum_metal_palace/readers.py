@@ -198,6 +198,17 @@ def read_palace_eigenmode(
     )
 
 
+def _mutual_to_maxwell(raw_ff: np.ndarray) -> np.ndarray:
+    """Convert mutual capacitance matrix (positive off-diagonals) to Maxwell C."""
+    n = raw_ff.shape[0]
+    c_ff = -raw_ff.copy()
+    for idx in range(n):
+        c_ff[idx, idx] = raw_ff[idx, idx] + float(
+            np.sum(raw_ff[idx, :]) - raw_ff[idx, idx]
+        )
+    return c_ff
+
+
 def read_palace_electrostatic(
     output_dir: str | Path,
     *,
@@ -206,33 +217,28 @@ def read_palace_electrostatic(
     order: int | None = 2,
     mesh_stats: Any = None,
 ):
-    """Read Palace electrostatic ``terminal-Cm.csv`` / ``terminal-C.csv`` into
+    """Read Palace electrostatic ``terminal-C.csv`` / ``terminal-Cm.csv`` into
     Stage-1 ``Capacitance`` (in femtofarads ``'fF'`` with Maxwell ground row).
     """
     from qiskit_metal.analyses.simulation.results import Capacitance
 
     out_path = Path(output_dir)
-    cm_path = out_path / "terminal-Cm.csv"
     c_path = out_path / "terminal-C.csv"
-    if cm_path.is_file():
-        df = _read_csv(cm_path)
-        raw_f = _extract_square_matrix(df, prefix_chars=("C",))
-        c_ff = raw_f * 1e15
-    else:
+    cm_path = out_path / "terminal-Cm.csv"
+    if c_path.is_file():
         df = _read_csv(c_path)
-        raw_f = _extract_square_matrix(df, prefix_chars=("C",))
-        raw_ff = raw_f * 1e15
-        # Convert mutual matrix (positive off-diagonals) -> Maxwell matrix if needed
+        raw_ff = _extract_square_matrix(df, prefix_chars=("C",)) * 1e15
+        # Guard against fixtures supplying mutual (positive off-diagonal) values in terminal-C.csv
         n = raw_ff.shape[0]
         off_mask = ~np.eye(n, dtype=bool)
         if n > 1 and np.all(raw_ff[off_mask] >= 0.0) and np.any(raw_ff[off_mask] > 0.0):
-            c_ff = -raw_ff.copy()
-            for idx in range(n):
-                c_ff[idx, idx] = raw_ff[idx, idx] + float(
-                    np.sum(raw_ff[idx, :]) - raw_ff[idx, idx]
-                )
+            c_ff = _mutual_to_maxwell(raw_ff)
         else:
             c_ff = raw_ff
+    else:
+        df = _read_csv(cm_path)
+        raw_ff = _extract_square_matrix(df, prefix_chars=("C",)) * 1e15
+        c_ff = _mutual_to_maxwell(raw_ff)
 
     n_cond = c_ff.shape[0]
     names = (

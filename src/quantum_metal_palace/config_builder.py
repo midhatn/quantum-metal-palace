@@ -44,9 +44,11 @@ def _normalize_device(device: str) -> str:
     return dev
 
 
-def _normalize_permittivity(eps_r: Any) -> float | list[float]:
-    """Normalize isotropic scalar, 3-axis diagonal, or 3x3 tensor eps_r for Palace."""
-    arr = np.asarray(eps_r, dtype=float)
+def _normalize_material_property(
+    value: Any, *, label: str = "Permittivity"
+) -> float | list[float] | list[list[float]]:
+    """Normalize isotropic scalar, 3-axis diagonal, or 3x3 tensor property."""
+    arr = np.asarray(value, dtype=float)
     if arr.ndim == 0:
         return float(arr)
     if arr.shape == (3,):
@@ -56,7 +58,7 @@ def _normalize_permittivity(eps_r: Any) -> float | list[float]:
             return [float(x) for x in np.diag(arr)]
         return [[float(v) for v in row] for row in arr]
     raise ValueError(
-        f"Permittivity must be scalar, shape (3,), or shape (3, 3); got shape {arr.shape}."
+        f"{label} must be scalar, shape (3,), or shape (3, 3); got shape {arr.shape}."
     )
 
 
@@ -120,15 +122,30 @@ def _extract_attr_tags(groups: Any) -> dict[str, dict[str, int]]:
     return out
 
 
-def _material_fields(mat: Any) -> tuple[float | list[float], float]:
-    """Extract ``(permittivity, loss_tangent)`` from Material or mapping."""
+def _material_fields(
+    mat: Any,
+) -> tuple[
+    float | list[float] | list[list[float]],
+    float | list[float] | list[list[float]],
+]:
+    """Extract ``(permittivity, loss_tangent)`` from Stage-1 ``Material`` or mapping."""
     if isinstance(mat, Mapping):
         eps_raw = mat.get("eps_r", 1.0)
-        tan_d = float(mat.get("loss_tangent", 0.0) or 0.0)
+        tan_raw = mat.get("tan_delta")
+        if tan_raw is None:
+            tan_raw = mat.get("loss_tangent", 0.0)
     else:
         eps_raw = getattr(mat, "eps_r", 1.0)
-        tan_d = float(getattr(mat, "loss_tangent", 0.0) or 0.0)
-    return _normalize_permittivity(eps_raw), tan_d
+        tan_raw = getattr(mat, "tan_delta", None)
+        if tan_raw is None:
+            tan_raw = getattr(mat, "loss_tangent", 0.0)
+    eps = _normalize_material_property(eps_raw, label="Permittivity")
+    tan_d = (
+        0.0
+        if tan_raw is None
+        else _normalize_material_property(tan_raw, label="Loss tangent")
+    )
+    return eps, tan_d
 
 
 def build_palace_config(
@@ -187,7 +204,7 @@ def build_palace_config(
             "Attributes": matched_tags,
             "Permittivity": eps,
         }
-        if tan_d > 0.0:
+        if np.any(np.asarray(tan_d, dtype=float) > 0.0):
             entry["LossTan"] = tan_d
         palace_materials.append(entry)
 
@@ -213,8 +230,6 @@ def build_palace_config(
         for name, tag in groups["boundaries"].items()
         if "pec" in name.lower() or "ground" in name.lower()
     ]
-    if metal_tags or pec_tags:
-        boundaries_cfg["PEC"] = {"Attributes": sorted(set(metal_tags + pec_tags))}
 
     pmc_tags = [
         tag for name, tag in groups["boundaries"].items() if "pmc" in name.lower()
@@ -230,151 +245,151 @@ def build_palace_config(
     if abs_tags:
         boundaries_cfg["Absorbing"] = {"Attributes": sorted(set(abs_tags)), "Order": 2}
 
-    # Junctions and external ports
-    port_tags = groups["ports"]
-    lumped_ports: list[dict[str, Any]] = []
-    next_idx = 1
-
-    study_vars = (getattr(study, "backend_settings", None) or {}).get("vars") or {}
-    lj_var_override: float | None = None
-    if "Lj" in study_vars and getattr(problem, "design", None) is not None:
-        from qiskit_metal.analyses.simulation.problem import circuit_value
-
-        lj_var_override = circuit_value(
-            study_vars["Lj"], "H", problem.design, study_vars
-        )
-
-    problem_juncs = getattr(problem, "junctions", {}) or {}
     design = getattr(problem, "design", None)
-    seen_junctions: set[tuple[str, str]] = set()
 
-    for jref, jspec in problem_juncs.items():
-        seen_junctions.add((str(jref.component), str(jref.element)))
-        if getattr(jspec, "mode", "inductor") == "open":
-            continue
-        comp_el = f"{jref.component}.{jref.element}"
-        us_name = f"{jref.component}_{jref.element}"
-        tag = (
-            port_tags.get(comp_el)
-            or port_tags.get(jref.component)
-            or port_tags.get(us_name)
-        )
-        attrs = [tag] if tag is not None else [next_idx]
-        lj_val = getattr(jspec, "L", lj_var_override or 10e-9)
-        cj_val = getattr(jspec, "C", 0.0)
-        if design is not None and not isinstance(lj_val, (int, float)):
+    # Junctions and external LumpedPorts apply only to Eigenmode and Driven studies.
+    if study_type in {"Eigenmode", "Driven"}:
+        port_tags = groups["ports"]
+        lumped_ports: list[dict[str, Any]] = []
+        next_idx = 1
+
+        study_vars = (getattr(study, "backend_settings", None) or {}).get("vars") or {}
+        lj_var_override: float | None = None
+        if "Lj" in study_vars and design is not None:
             from qiskit_metal.analyses.simulation.problem import circuit_value
 
-            lj_val = circuit_value(lj_val, "H", design, study_vars)
-        if (
-            design is not None
-            and cj_val is not None
-            and not isinstance(cj_val, (int, float))
-        ):
-            from qiskit_metal.analyses.simulation.problem import circuit_value
+            lj_var_override = circuit_value(study_vars["Lj"], "H", design, study_vars)
 
-            cj_val = circuit_value(cj_val, "F", design, study_vars)
-        lp_entry: dict[str, Any] = {
-            "Index": next_idx,
-            "Name": us_name,
-            "Attributes": attrs,
-            "Direction": "+Z",
-            "L": float(lj_val),
-        }
-        if cj_val and float(cj_val) > 0.0:
-            lp_entry["C"] = float(cj_val)
-        lumped_ports.append(lp_entry)
-        next_idx += 1
+        problem_juncs = getattr(problem, "junctions", {}) or {}
+        seen_junctions: set[tuple[str, str]] = set()
 
-    # Also include active junction geometries from design.qgeometry when
-    # SimulationProblem.from_run_args() left problem.junctions empty/partial.
-    junc_table = (
-        design.qgeometry.tables.get("junction")
-        if design is not None and hasattr(design, "qgeometry")
-        else None
-    )
-    if junc_table is not None and not junc_table.empty:
-        comp_names = {c.id: cname for cname, c in design.components.items()}
-        comp_filter = set(getattr(problem, "components", ()) or ()) or None
-        for _, row in junc_table.iterrows():
-            cname = str(comp_names.get(row["component"], row["component"]))
-            if comp_filter is not None and cname not in comp_filter:
+        for jref, jspec in problem_juncs.items():
+            seen_junctions.add((str(jref.component), str(jref.element)))
+            if getattr(jspec, "mode", "inductor") == "open":
                 continue
-            ename = str(row["name"])
-            if (cname, ename) in seen_junctions:
-                continue
-            seen_junctions.add((cname, ename))
-            us_name = f"{cname}_{ename}"
+            comp_el = f"{jref.component}.{jref.element}"
+            us_name = f"{jref.component}_{jref.element}"
             tag = (
-                port_tags.get(f"{cname}.{ename}")
-                or port_tags.get(cname)
+                port_tags.get(comp_el)
+                or port_tags.get(jref.component)
                 or port_tags.get(us_name)
             )
             attrs = [tag] if tag is not None else [next_idx]
-            lj_val = lj_var_override
-            if lj_val is None:
-                for col in ("aedt_hfss_inductance", "hfss_inductance"):
-                    if (
-                        col in row
-                        and row[col] is not None
-                        and not np.isnan(float(row[col]))
-                    ):
-                        lj_val = float(row[col])
-                        break
-            if lj_val is None or lj_val <= 0.0:
-                lj_val = 10e-9
-            cj_val = 0.0
-            for col in ("aedt_hfss_capacitance", "hfss_capacitance"):
-                if (
-                    col in row
-                    and row[col] is not None
-                    and not np.isnan(float(row[col]))
-                ):
-                    cj_val = float(row[col])
-                    break
-            lp_entry = {
+            lj_val = getattr(jspec, "L", lj_var_override or 10e-9)
+            cj_val = getattr(jspec, "C", 0.0)
+            if design is not None and not isinstance(lj_val, (int, float)):
+                from qiskit_metal.analyses.simulation.problem import circuit_value
+
+                lj_val = circuit_value(lj_val, "H", design, study_vars)
+            if (
+                design is not None
+                and cj_val is not None
+                and not isinstance(cj_val, (int, float))
+            ):
+                from qiskit_metal.analyses.simulation.problem import circuit_value
+
+                cj_val = circuit_value(cj_val, "F", design, study_vars)
+            lp_entry: dict[str, Any] = {
                 "Index": next_idx,
                 "Name": us_name,
                 "Attributes": attrs,
                 "Direction": "+Z",
                 "L": float(lj_val),
             }
-            if cj_val > 0.0:
+            if cj_val and float(cj_val) > 0.0:
                 lp_entry["C"] = float(cj_val)
             lumped_ports.append(lp_entry)
             next_idx += 1
 
-    problem_ports = getattr(problem, "ports", []) or []
-    for port in problem_ports:
-        pname = str(getattr(port, "name", f"port_{next_idx}"))
-        tag = port_tags.get(pname)
-        attrs = [tag] if tag is not None else [next_idx]
-        z0 = float(getattr(port, "impedance_ohm", 50.0))
-        lp_entry = {
-            "Index": next_idx,
-            "Attributes": attrs,
-            "Direction": "+X",
-            "R": z0,
-            "Excitation": study_type == "Driven",
-        }
-        lumped_ports.append(lp_entry)
-        next_idx += 1
+        # Also include active junction geometries from design.qgeometry when
+        # SimulationProblem.from_run_args() left problem.junctions empty/partial.
+        junc_table = (
+            design.qgeometry.tables.get("junction")
+            if design is not None and hasattr(design, "qgeometry")
+            else None
+        )
+        if junc_table is not None and not junc_table.empty:
+            comp_names = {c.id: cname for cname, c in design.components.items()}
+            comp_filter = set(getattr(problem, "components", ()) or ()) or None
+            for _, row in junc_table.iterrows():
+                cname = str(comp_names.get(row["component"], row["component"]))
+                if comp_filter is not None and cname not in comp_filter:
+                    continue
+                ename = str(row["name"])
+                if (cname, ename) in seen_junctions:
+                    continue
+                seen_junctions.add((cname, ename))
+                us_name = f"{cname}_{ename}"
+                tag = (
+                    port_tags.get(f"{cname}.{ename}")
+                    or port_tags.get(cname)
+                    or port_tags.get(us_name)
+                )
+                attrs = [tag] if tag is not None else [next_idx]
+                lj_val = lj_var_override
+                if lj_val is None:
+                    for col in ("aedt_hfss_inductance", "hfss_inductance"):
+                        if (
+                            col in row
+                            and row[col] is not None
+                            and not np.isnan(float(row[col]))
+                        ):
+                            lj_val = float(row[col])
+                            break
+                if lj_val is None or lj_val <= 0.0:
+                    lj_val = 10e-9
+                cj_val = 0.0
+                for col in ("aedt_hfss_capacitance", "hfss_capacitance"):
+                    if (
+                        col in row
+                        and row[col] is not None
+                        and not np.isnan(float(row[col]))
+                    ):
+                        cj_val = float(row[col])
+                        break
+                lp_entry = {
+                    "Index": next_idx,
+                    "Name": us_name,
+                    "Attributes": attrs,
+                    "Direction": "+Z",
+                    "L": float(lj_val),
+                }
+                if cj_val > 0.0:
+                    lp_entry["C"] = float(cj_val)
+                lumped_ports.append(lp_entry)
+                next_idx += 1
 
-    if lumped_ports:
-        boundaries_cfg["LumpedPort"] = lumped_ports
+        problem_ports = getattr(problem, "ports", []) or []
+        for port in problem_ports:
+            pname = str(getattr(port, "name", f"port_{next_idx}"))
+            tag = port_tags.get(pname)
+            attrs = [tag] if tag is not None else [next_idx]
+            z0 = float(getattr(port, "impedance_ohm", 50.0))
+            lp_entry = {
+                "Index": next_idx,
+                "Attributes": attrs,
+                "Direction": "+X",
+                "R": z0,
+                "Excitation": study_type == "Driven",
+            }
+            lumped_ports.append(lp_entry)
+            next_idx += 1
 
-    # Terminals for Electrostatic / Magnetostatic studies (#986)
-    if study_type in {"Electrostatic", "Magnetostatic"}:
+        if lumped_ports:
+            boundaries_cfg["LumpedPort"] = lumped_ports
+        pec_all = sorted(set(metal_tags + pec_tags))
+        if pec_all:
+            boundaries_cfg["PEC"] = {"Attributes": pec_all}
+
+    elif study_type == "Electrostatic":
         terminal_list: list[dict[str, Any]] = []
         requested_terms = list(getattr(study, "terminals", ()) or ())
         if requested_terms:
             for tidx, tname in enumerate(requested_terms, start=1):
-                tag = groups["metals"].get(tname, tidx)
+                tag = groups["metals"].get(str(tname), tidx)
                 terminal_list.append({"Index": tidx, "Attributes": [int(tag)]})
         elif groups["metals"]:
-            for tidx, (tname, tag) in enumerate(
-                sorted(groups["metals"].items()), start=1
-            ):
+            for tname, tag in sorted(groups["metals"].items()):
                 if "ground" in tname.lower():
                     continue
                 terminal_list.append(
@@ -382,6 +397,62 @@ def build_palace_config(
                 )
         if terminal_list:
             boundaries_cfg["Terminal"] = terminal_list
+        terminal_attr_set = {
+            int(a) for term in terminal_list for a in term["Attributes"]
+        }
+        ground_attrs = sorted(
+            {
+                int(tag)
+                for tag in (metal_tags + pec_tags)
+                if int(tag) not in terminal_attr_set
+            }
+        )
+        if ground_attrs:
+            boundaries_cfg["Ground"] = {"Attributes": ground_attrs}
+
+    elif study_type == "Magnetostatic":
+        surface_currents: list[dict[str, Any]] = []
+        requested_terms = list(getattr(study, "terminals", ()) or ())
+        if requested_terms:
+            for tidx, item in enumerate(requested_terms, start=1):
+                if isinstance(item, Mapping):
+                    tname = str(item.get("name", f"terminal_{tidx}"))
+                    direction = str(item.get("Direction", item.get("direction", "+X")))
+                    attrs_raw = item.get("Attributes", item.get("attributes"))
+                    if attrs_raw is not None:
+                        attrs = [int(a) for a in attrs_raw]
+                    else:
+                        attrs = [int(groups["metals"].get(tname, tidx))]
+                elif isinstance(item, (tuple, list)) and len(item) >= 2:
+                    tname = str(item[0])
+                    direction = str(item[1])
+                    attrs = [int(groups["metals"].get(tname, tidx))]
+                else:
+                    tname = str(item)
+                    direction = "+X"
+                    attrs = [int(groups["metals"].get(tname, tidx))]
+                surface_currents.append(
+                    {"Index": tidx, "Attributes": attrs, "Direction": direction}
+                )
+        elif groups["metals"]:
+            for tname, tag in sorted(groups["metals"].items()):
+                if "ground" in tname.lower():
+                    continue
+                surface_currents.append(
+                    {
+                        "Index": len(surface_currents) + 1,
+                        "Attributes": [int(tag)],
+                        "Direction": "+X",
+                    }
+                )
+        if surface_currents:
+            boundaries_cfg["SurfaceCurrent"] = surface_currents
+        sc_attr_set = {int(a) for sc in surface_currents for a in sc["Attributes"]}
+        pec_all = sorted(
+            {int(tag) for tag in (metal_tags + pec_tags) if int(tag) not in sc_attr_set}
+        )
+        if pec_all:
+            boundaries_cfg["PEC"] = {"Attributes": pec_all}
 
     # Surface impedances & kinetic inductance
     imp_entries: list[dict[str, Any]] = [dict(e) for e in surface_impedances]
