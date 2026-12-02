@@ -1,5 +1,7 @@
 # quantum-metal-palace
 
+[![CI](https://github.com/midhatn/quantum-metal-palace/actions/workflows/ci.yml/badge.svg)](https://github.com/midhatn/quantum-metal-palace/actions/workflows/ci.yml)
+
 License-free open-source **AWS Palace** (MPI / CPU / GPU) finite-element
 plugin for [Qiskit Metal](https://github.com/qiskit-community/qiskit-metal)
 and [pyEPR](https://github.com/zlatko-minev/pyEPR).
